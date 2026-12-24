@@ -4,11 +4,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import mimetypes
 import os
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,7 +20,10 @@ from frameshift_annotator.store import Changed, Store, StoreError
 
 STATIC = Path(__file__).parent / "static"
 SETTINGS = Path(os.environ.get("FRAMESHIFT_ANNOTATOR_SETTINGS", Path.home() / ".frameshift-annotator.json"))
-IMAGES = {".webp", ".jpg", ".jpeg", ".png", ".gif", ".avif", ".svg"}
+# Written out, because Python's own table can be changed by the Windows registry.
+IMAGES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+          ".gif": "image/gif", ".avif": "image/avif", ".svg": "image/svg+xml"}
+RESCAN_SECONDS = 10
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -33,7 +36,9 @@ class App:
             raise SystemExit(f"No raw folder in {self.library}")
         self.store = Store(self.library)
         self.lock = threading.Lock()
-        self._assets = None
+        self._assets: dict[str, Path] = {}
+        self._assets_lock = threading.Lock()
+        self._next_scan = 0.0
 
     def files(self) -> list[str]:
         found = []
@@ -51,10 +56,12 @@ class App:
             raise StoreError("This file is not valid UTF-8, so it cannot be annotated.") from None
 
     def asset(self, name: str) -> Path | None:
-        if self._assets is None or name not in self._assets:
-            folder = self.raw / "assets"
-            self._assets = {p.name: p for p in folder.rglob("*") if p.suffix.lower() in IMAGES} if folder.is_dir() else {}
-        return self._assets.get(name)
+        with self._assets_lock:  # a page asks for many images at once, and one scan serves them all
+            if name not in self._assets and time.monotonic() >= self._next_scan:
+                folder = self.raw / "assets"
+                self._assets = {p.name: p for p in folder.rglob("*") if p.suffix.lower() in IMAGES} if folder.is_dir() else {}
+                self._next_scan = time.monotonic() + RESCAN_SECONDS
+            return self._assets.get(name)
 
     def index(self) -> dict:
         notes, broken = self.store.load()
@@ -171,8 +178,7 @@ def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
                 if url.path == "/asset":
                     path = app.asset(query.get("name", ""))
                     if path:
-                        kind = {".webp": "image/webp", ".avif": "image/avif"}.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0]
-                        return self.reply(200, path.read_bytes(), kind)
+                        return self.reply(200, path.read_bytes(), IMAGES[path.suffix.lower()])
                 name = {"/": "index.html", "/app.js": "app.js"}.get(url.path)
                 if name:
                     return self.reply(200, (STATIC / name).read_bytes(), "text/html; charset=utf-8" if name.endswith("html") else "text/javascript; charset=utf-8")

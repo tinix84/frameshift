@@ -212,3 +212,15 @@ def test_server_refuses_strangers_and_only_serves_raw(library):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_images_are_found_with_one_scan_for_many_missing_names(library, monkeypatch):
+    (library / "raw/assets/sub").mkdir()
+    (library / "raw/assets/sub/a.png").write_bytes(b"x")
+    app, scans, real = App(library), [], type(library).rglob
+    monkeypatch.setattr(type(library), "rglob", lambda self, pattern: scans.append(1) or real(self, pattern))
+    assert app.asset("a.png") == app.raw / "assets/sub/a.png"
+    assert [app.asset(f"missing-{n}.png") for n in range(5)] == [None] * 5 and len(scans) == 1
+    (library / "raw/assets/new.png").write_bytes(b"x")
+    monkeypatch.setattr("frameshift_annotator.server.time.monotonic", lambda: float("inf"))
+    assert app.asset("new.png")

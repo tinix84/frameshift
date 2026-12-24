@@ -142,8 +142,16 @@ await p.fill('#search', 'conv');
 ok('search narrows the list', (await p.$$('.file')).length === 1);
 await p.fill('#search', '');
 await p.click('.file:has-text("Converter")');
-await settle();
-ok('local image is shown', await p.evaluate(() => document.querySelector('#content img')?.naturalWidth > 0));
+const opened = Date.now();
+const shown = await p
+  .waitForFunction(() => document.querySelector('#content img')?.naturalWidth > 0, null, {
+    polling: 50,
+    timeout: 10000,
+  })
+  .then(() => true)
+  .catch(() => false);
+ok('local image is shown', shown);
+console.log(`     after ${Date.now() - opened} ms`);
 ok(
   'web image is not loaded',
   (await p.evaluate(() => !!document.querySelector('.missing[data-label^="Web image"]'))) && !outside.length,
