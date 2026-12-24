@@ -392,6 +392,44 @@ def test_a_comment_on_a_changed_source_is_reported_and_kept(library, pcs):
     assert len(a.threads) == 2 and Store(library).load() == ({}, [])
 
 
+@pytest.mark.parametrize("side", ["file", "page"])
+def test_a_change_during_a_sync_is_seen_at_the_next_look(library, pcs, monkeypatch, side):
+    a, _ = pcs
+    a.comment("Why?")
+    file = library / "annotations" / (only(library)["id"] + ".md")
+    sync = a.bridge.sync
+
+    def sync_then_change():
+        sync()
+        monkeypatch.undo()
+        if side == "file":
+            file.write_text(file.read_text("utf-8").replace('status: "open"', 'status: "resolved"'), "utf-8")
+        else:
+            a.write([a.threads[0] | {"status": "resolved"}])
+
+    monkeypatch.setattr(a.bridge, "sync", sync_then_change)
+    a.bridge.poll()
+    a.bridge.poll()
+    assert a.threads[0]["status"] == "resolved" and only(library)["status"] == "resolved"
+
+
+def test_a_file_that_cannot_be_read_is_not_taken_for_a_deleted_one(library, pcs):
+    a, _ = pcs
+    a.comment("Why?")
+    id_ = only(library)["id"]
+    file = library / "annotations" / f"{id_}.md"
+    whole = file.read_bytes()
+    file.write_bytes(whole[:40])  # another program is still writing it
+    a.bridge.poll()
+    assert len(a.threads) == 1 and not a.bridge.problems
+    a.write([a.threads[0] | {"status": "resolved"}])
+    a.bridge.poll()
+    assert file.read_bytes() == whole[:40] and a.bridge.problems[id_]
+    file.write_bytes(whole)
+    a.bridge.poll()
+    assert only(library)["status"] == "resolved" and not a.bridge.problems
+
+
 def test_the_lock_of_open_artifacts_is_respected(library, pcs, monkeypatch):
     a, _ = pcs
     a.comment("Why?")

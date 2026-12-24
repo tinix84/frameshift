@@ -21,6 +21,7 @@ from frameshift_annotator.store import ID, StoreError, now
 STALE_SECONDS = 10  # the same as Open Artifacts uses for its own lock
 WAIT_SECONDS = 5
 MANY = 3
+ID_LENGTH = len("a-20260101T000000Z-000001")
 
 
 def anchor(id_: str, path: str, source_hash: str = "", start: int = 0, end: int = 0) -> str:
@@ -99,6 +100,7 @@ class Bridge:
         self.file = root / "comments.json"
         self.problems: dict[str, str] = {}
         self._seen = None
+        self._unread: set[str] = set()  # annotations with a file that could not be read at the last sync
 
     # ---- both sides
 
@@ -134,7 +136,8 @@ class Bridge:
         seen = self.signature()
         if seen != self._seen and self.root.is_dir():
             self.sync()
-            self._seen = self.signature() if not self.problems else None
+            # The look from before the sync: a change made while it ran, its own included, is looked at once more.
+            self._seen = None if self.problems or self._unread else seen
 
     # ---- sync
 
@@ -154,7 +157,13 @@ class Bridge:
             if len(gone) > MANY:  # one click deletes one thread, so this is a damaged file
                 base = {i: v for i, v in base.items() if i not in gone}
             result = {}
-            for id_ in sorted({*notes, *threads}):
+            for id_ in sorted({*notes, *threads, *self._unread}):
+                if id_ in self._unread:  # perhaps still being written, so neither deleted nor new
+                    if id_ in threads and thread_content(threads[id_][0]) != base.get(id_):
+                        self.problems[id_] = "The annotation file cannot be read."
+                    if id_ in base:
+                        result[id_] = base[id_]
+                    continue
                 try:
                     agreed = self._one(id_, notes.get(id_), threads.get(id_), base.get(id_), doc)
                 except (StoreError, PassageError, OSError) as error:
@@ -170,7 +179,11 @@ class Bridge:
 
     def _notes(self, base: dict) -> dict[str, dict]:
         out = {}
-        for id_, versions in self.app.store.load()[0].items():
+        loaded, broken = self.app.store.load()
+        self._unread = {f["file"][:ID_LENGTH] for f in broken if ID.match(f["file"][:ID_LENGTH])}
+        for id_, versions in loaded.items():
+            if id_ in self._unread:
+                continue
             out[id_] = versions[0] if len(versions) == 1 else self.app.store.merge(versions, base.get(id_))
         return out
 
