@@ -24,3 +24,25 @@ jobs:
       - run: python evals/selftest.py
       - run: python -m unittest discover -s evals -p "test_*.py" -t .
       - run: python -m unittest discover -s frameshift -p "test_*.py" -t .
+
+  # The annotator is a client with its own dependencies (ADR-0041).
+  annotator:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: clients/annotator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install . pytest
+      - run: python -m pytest tests
+      - run: npm ci
+      - run: npm run build
+      - run: git diff --exit-code
+      - run: npx playwright install chromium
+      - run: npm test

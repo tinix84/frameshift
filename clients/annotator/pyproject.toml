@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frameshift-annotator"
+version = "0.1.0"
+description = "Highlight and comment on the Markdown sources in your own library, inside Open Artifacts"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = ["PyYAML>=6", "glassgraph @ git+https://github.com/tinix84/glassgraph@6e2e969"]
+
+[project.scripts]
+frameshift-annotator = "frameshift_annotator.server:main"
+
+[tool.setuptools]
+packages = ["frameshift_annotator", "frameshift_annotator.type"]
+
+[tool.setuptools.package-data]
+"frameshift_annotator.type" = ["*", "artifact-type/*"]

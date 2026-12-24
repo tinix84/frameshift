@@ -193,6 +193,10 @@ only layout lives in the vault alone.
 reads the vault and writes through commands. FrameShift names none as its
 own.
 
+**Annotation** — the person's mark and comment on a file in their own
+library, kept there as a Markdown file by the annotator client (ADR-0041).
+Not a session object, and not a highlight until a command records one.
+
 **Approval console** — the manual GUI page, kept for gates and
 confirmations.
 
