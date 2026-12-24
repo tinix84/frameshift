@@ -191,16 +191,21 @@ def _documents(text: str, suffix: str) -> list[object]:
     return documents
 
 
+def files_matching(pattern: str) -> list[Path]:
+    """Files in the repository, without packages a client installed beside its code."""
+    return sorted(path for path in ROOT.rglob(pattern) if "node_modules" not in path.parts)
+
+
 def invalid_json_errors() -> list[str]:
     """Every `.json` file parses, and every non-blank line of a `.jsonl` file does."""
     errors: list[str] = []
-    for path in sorted(ROOT.rglob("*.json")):
+    for path in files_matching("*.json"):
         try:
             with path.open("r", encoding="utf-8") as handle:
                 json.load(handle)
         except (OSError, json.JSONDecodeError) as exc:
             errors.append(f"invalid JSON {path.relative_to(ROOT)}: {exc}")
-    for path in sorted(ROOT.rglob("*.jsonl")):
+    for path in files_matching("*.jsonl"):
         relative = path.relative_to(ROOT).as_posix()
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
@@ -587,7 +592,7 @@ def main() -> int:
 
     errors.extend(invalid_json_errors())
 
-    for path in sorted(ROOT.rglob("*.md")):
+    for path in files_matching("*.md"):
         text = path.read_text(encoding="utf-8")
         for target in LINK.findall(text):
             target = target.split("#", 1)[0]
@@ -624,7 +629,7 @@ def main() -> int:
             print(f"- {error}")
         return 1
     print("Repository validation passed")
-    print(f"JSON files: {len(list(ROOT.rglob('*.json')))}")
+    print(f"JSON files: {len(files_matching('*.json'))}")
     print(f"ADRs: {len(adr_paths)}")
     return 0
 

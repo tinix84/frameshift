@@ -66,6 +66,7 @@ Each kind of statement has exactly one home. Nothing is stated twice.
 | Status of anything | GitHub issues and milestones `M0`–`M4` |
 | The machine-checkable shape of state | [`schemas`](schemas) |
 | How a runtime is bootstrapped | [`adapters`](adapters) |
+| How a client is installed and used | [`clients`](clients/annotator/README.md) |
 | Versioned prompt text | [`prompts`](prompts) |
 | Portable evaluation harness and fixtures | [`evals`](evals) |
 

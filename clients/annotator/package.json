@@ -1,0 +1,20 @@
+{
+  "name": "frameshift-annotator-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild web/app.js --bundle --minify --outfile=frameshift_annotator/static/app.js && node web/notices.js",
+    "test": "node tests/ui.mjs"
+  },
+  "dependencies": {
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "remark-rehype": "11.1.2",
+    "unified": "11.0.5"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "markdown-it": "14.1.0",
+    "playwright": "1.63.0"
+  }
+}

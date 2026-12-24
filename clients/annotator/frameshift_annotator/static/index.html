@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>Annotator</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #fff;
+      --side: #f4f5f3;
+      --ink: #1d211e;
+      --soft: #5d655f;
+      --line: #d9ddd9;
+      --main: #1f6b4f;
+      --on: #fff;
+      --warn: #fff1d6;
+      --saved: #ffe58a;
+      --ask: #bfe0ff;
+      --unsure: #ffc9a8;
+      --active: #f3bf2f;
+      --pending: #c9ead9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #191c1a;
+        --side: #212523;
+        --ink: #e6e9e6;
+        --soft: #a3aca6;
+        --line: #383e3a;
+        --main: #7ccfab;
+        --on: #10231a;
+        --warn: #463718;
+        --saved: #6b5a13;
+        --ask: #1f4b70;
+        --unsure: #7a4120;
+        --active: #94790a;
+        --pending: #23553f;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr) 340px;
+      grid-template-rows: minmax(0, 1fr);
+      font:
+        14px/1.5 system-ui,
+        'Segoe UI',
+        'Noto Sans CJK SC',
+        sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    nav,
+    aside {
+      background: var(--side);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 12px;
+    }
+    nav {
+      border-right: 1px solid var(--line);
+    }
+    aside {
+      border-left: 1px solid var(--line);
+    }
+    button,
+    select,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 4px 10px;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: var(--soft);
+    }
+    :focus-visible {
+      outline: 2px solid var(--main);
+      outline-offset: 1px;
+    }
+    .main {
+      background: var(--main);
+      color: var(--on);
+      border-color: var(--main);
+    }
+    #search {
+      width: 100%;
+      padding: 6px 10px;
+    }
+    label {
+      display: block;
+      margin: 8px 0;
+      color: var(--soft);
+    }
+    #count {
+      color: var(--soft);
+      margin-bottom: 6px;
+    }
+    #files {
+      overflow: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    .file {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+      text-align: left;
+      border: 0;
+      background: none;
+      padding: 5px 8px;
+      overflow-wrap: anywhere;
+    }
+    .file span {
+      flex: 1;
+    }
+    .file b {
+      color: var(--main);
+    }
+    .file:hover,
+    .file.on {
+      background: var(--line);
+    }
+    #reader {
+      overflow: auto;
+      position: relative;
+    }
+    #title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--soft);
+      max-width: 760px;
+      margin: 20px auto 0;
+      padding: 0 28px;
+      overflow-wrap: anywhere;
+    }
+    #content {
+      max-width: 760px;
+      margin: 0 auto 40vh;
+      padding: 8px 28px;
+      font-size: 16px;
+      line-height: 1.65;
+      overflow-wrap: anywhere;
+    }
+    #content h1 {
+      font-size: 26px;
+    }
+    #content h2 {
+      font-size: 21px;
+    }
+    #content h3 {
+      font-size: 18px;
+    }
+    #content img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 8px 0;
+      user-select: none;
+    }
+    #content table {
+      border-collapse: collapse;
+      display: block;
+      overflow-x: auto;
+    }
+    #content td,
+    #content th {
+      border: 1px solid var(--line);
+      padding: 4px 9px;
+    }
+    #content pre {
+      white-space: pre-wrap;
+      background: var(--side);
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    .link {
+      text-decoration: underline;
+      text-decoration-color: var(--soft);
+    }
+    .wikilink {
+      color: var(--main);
+    }
+    .missing::before {
+      content: attr(data-label);
+      color: var(--soft);
+      font-size: 13px;
+      border: 1px dashed var(--line);
+      border-radius: 4px;
+      padding: 2px 6px;
+    }
+    .check::before {
+      content: '☐ ';
+    }
+    .check[data-on='1']::before {
+      content: '☑ ';
+    }
+    #cards {
+      overflow: auto;
+      flex: 1;
+      min-height: 0;
+    }
+    .card {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin: 0 2px 10px;
+    }
+    .card.on {
+      border-color: var(--main);
+    }
+    .card p {
+      margin: 0 0 8px;
+    }
+    .quote {
+      color: var(--soft);
+      border-left: 3px solid var(--line);
+      padding-left: 8px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 7.5em;
+      overflow: auto;
+    }
+    .comment {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .hint,
+    .empty {
+      color: var(--soft);
+      font-size: 13px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .row .hint {
+      flex: 1 0 100%;
+    }
+    textarea {
+      width: 100%;
+      resize: vertical;
+      margin-bottom: 6px;
+    }
+    .warn {
+      background: var(--warn);
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      overflow-wrap: anywhere;
+    }
+    .warn p {
+      margin: 4px 0;
+    }
+    .version {
+      border-top: 1px solid var(--line);
+      padding: 8px 0;
+    }
+    #missing {
+      max-height: 40%;
+      overflow: auto;
+    }
+    #status {
+      min-height: 1.5em;
+      margin-bottom: 8px;
+    }
+    #status.bad {
+      background: var(--warn);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    #add {
+      position: fixed;
+      z-index: 5;
+      box-shadow: 0 2px 8px #0003;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    ::highlight(saved) {
+      background-color: var(--saved);
+    }
+    ::highlight(question) {
+      background-color: var(--ask);
+    }
+    ::highlight(unsure) {
+      background-color: var(--unsure);
+    }
+    ::highlight(active) {
+      background-color: var(--active);
+    }
+    ::highlight(pending) {
+      background-color: var(--pending);
+    }
+    @media (max-width: 900px) {
+      body {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 28vh minmax(0, 1fr) 34vh;
+      }
+      nav,
+      aside {
+        border: 0;
+      }
+    }
+  </style>
+  <nav aria-label="Files">
+    <input id="search" type="search" placeholder="Find a file" aria-label="Find a file" /><label
+      ><input id="only" type="checkbox" /> Annotated files only</label
+    >
+    <div id="count"></div>
+    <div id="files"></div>
+  </nav>
+  <main id="reader">
+    <h1 id="title"></h1>
+    <div id="content"><p>Choose a file on the left.</p></div>
+  </main>
+  <aside aria-label="Annotations">
+    <div id="status" role="status"></div>
+    <div id="missing" hidden></div>
+    <div id="cards"></div>
+  </aside>
+  <button id="add" class="main" hidden>Annotate (A)</button>
+  <script src="/app.js"></script>
+</html>
