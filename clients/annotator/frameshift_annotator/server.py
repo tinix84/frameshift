@@ -1,31 +1,31 @@
-"""Local web server. It listens on this computer only and never writes outside annotations/."""
+"""The service behind the page. It listens on this computer only and never changes a source file."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
+import signal
 import sys
 import threading
 import time
 import webbrowser
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from frameshift_annotator import host
+from frameshift_annotator.bridge import Bridge
 from frameshift_annotator.passages import PassageError, Source
 from frameshift_annotator.store import Changed, Store, StoreError
 
-STATIC = Path(__file__).parent / "static"
-SETTINGS = Path(os.environ.get("FRAMESHIFT_ANNOTATOR_SETTINGS", Path.home() / ".frameshift-annotator.json"))
 # Written out, because Python's own table can be changed by the Windows registry.
 IMAGES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
           ".gif": "image/gif", ".avif": "image/avif", ".svg": "image/svg+xml"}
 RESCAN_SECONDS = 10
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+POLL_SECONDS = 1
 
 
 class App:
@@ -35,17 +35,23 @@ class App:
         if not self.raw.is_dir():
             raise SystemExit(f"No raw folder in {self.library}")
         self.store = Store(self.library)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.bridge: Bridge | None = None
         self._assets: dict[str, Path] = {}
         self._assets_lock = threading.Lock()
         self._next_scan = 0.0
 
-    def files(self) -> list[str]:
-        found = []
-        for folder, dirs, names in os.walk(self.raw):
-            dirs[:] = [d for d in dirs if d != "assets" and not d.startswith(".")]
-            found += [(Path(folder) / n).relative_to(self.library).as_posix() for n in names if n.lower().endswith(".md")]
-        return sorted(found, key=str.casefold)
+    def files(self) -> dict[str, float]:
+        """Every source file and when it last changed. Names and dates only, so OneDrive need not download anything."""
+        found, folders = {}, [self.raw]
+        while folders:
+            for entry in os.scandir(folders.pop()):
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name != "assets" and not entry.name.startswith("."):
+                        folders.append(Path(entry.path))
+                elif entry.name.lower().endswith(".md"):
+                    found[Path(entry.path).relative_to(self.library).as_posix()] = entry.stat().st_mtime
+        return found
 
     def source(self, path: str) -> Source:
         if path not in self.files():
@@ -65,7 +71,7 @@ class App:
 
     def index(self) -> dict:
         notes, broken = self.store.load()
-        files = set(self.files())
+        files = self.files()
         counts, missing = {}, []
         for id_, versions in notes.items():
             source = versions[0]["source"]
@@ -79,38 +85,41 @@ class App:
                 by_hash.setdefault("sha256:" + hashlib.sha256((self.library / path).read_bytes()).hexdigest(), []).append(path)
             missing = [{"id": n["id"], "rev": n["rev"], "source": n["source"], "comment": n["comment"],
                         "quote": n["passages"][0]["quote"], "candidates": by_hash.get(n["source_hash"], [])} for n in missing]
-        return {"files": sorted(files, key=str.casefold), "counts": counts, "missing": missing, "broken": broken}
+        listed = [{"path": p, "changed": files[p], "annotations": counts.get(p, 0)} for p in files]
+        return {"files": sorted(listed, key=lambda f: (-f["changed"], f["path"])), "missing": missing, "broken": broken,
+                "problems": self.problems()}
+
+    def problems(self) -> list[str]:
+        return sorted(set(self.bridge.problems.values())) if self.bridge else []
 
     def document(self, path: str) -> dict:
         source = self.source(path)
         out = []
         for id_, versions in self.store.load()[0].items():
-            versions = [v for v in versions if v["source"] == path]
-            if not versions:
+            note = versions[0]  # several versions are joined at the next sync
+            if note["source"] != path:
                 continue
-            distinct = list({v["rev"]: v for v in versions}.values())
-            shown = []
-            for note in distinct:
-                places = []
-                for passage in note["passages"]:
-                    place = source.locate(passage)
-                    if "start" in place:
-                        place["start"], place["end"] = source.to_utf16(place["start"]), source.to_utf16(place["end"])
-                    places.append({**place, "quote": passage["quote"], "evidence": passage["evidence"]})
-                shown.append({k: note[k] for k in ("id", "rev", "file", "comment", "purpose", "created", "modified")} | {"places": places})
-            out.append(shown[0] | {"versions": shown if len(shown) > 1 else []})
-        return {"path": path, "text": source.text, "hash": source.hash, "annotations": out}
+            places = []
+            for passage in note["passages"]:
+                place = source.locate(passage)
+                if "start" in place:
+                    place["start"], place["end"] = source.to_utf16(place["start"]), source.to_utf16(place["end"])
+                places.append({**place, "quote": passage["quote"], "evidence": passage["evidence"]})
+            out.append({k: note[k] for k in ("id", "rev", "comment", "status")} | {"places": places})
+        return {"path": path, "text": source.text, "hash": source.hash, "annotations": out, "problems": self.problems()}
 
     def create(self, q: dict) -> dict:
         source = self.source(q["path"])
         if source.hash != q["hash"]:
             raise Changed("The source changed since you opened it. It has been reloaded.")
         passages = source.cut(source.from_utf16(q["start"]), source.from_utf16(q["end"]))
-        return {"id": self.store.create(q["path"], source.hash, passages, q.get("comment", ""), q.get("purpose", "highlighting"))}
+        return {"id": self.store.create(q["path"], source.hash, passages)}
 
-    def update(self, q: dict) -> dict:
-        self.store.update(q["id"], q["rev"], comment=str(q["comment"]), purpose=q["purpose"])
-        return {}
+    def sync(self, q: dict) -> dict:
+        """The page asks for this right after a comment is posted, instead of waiting for the next look."""
+        if self.bridge:
+            self.bridge.poll()
+        return {"problems": self.problems()}
 
     def confirm(self, q: dict) -> dict:
         """Accept the suggested new place of a moved or changed annotation."""
@@ -127,16 +136,28 @@ class App:
         self.store.update(q["id"], q["rev"], passages=passages, source=q["path"], source_hash=source.hash)
         return {}
 
-    def keep(self, q: dict) -> dict:
-        self.store.keep(q["id"], q["rev"])
-        return {}
-
     def delete(self, q: dict) -> dict:
         self.store.delete(q["id"], q["rev"])
         return {}
 
 
-def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
+def watch(bridge: Bridge, stop: threading.Event) -> None:
+    said = None
+    while not stop.wait(POLL_SECONDS):
+        try:
+            bridge.poll()
+            said = None
+        except (StoreError, OSError) as error:
+            if str(error) != said:
+                said = str(error)
+                print(said, file=sys.stderr, flush=True)
+
+
+def make_server(app: App, port: int, token: str, artifact: str) -> ThreadingHTTPServer:
+    """`artifact` is the ID of the one Open Artifacts page that may call this service."""
+    page = re.compile(rf"http://{re.escape(artifact.lower())}\.frame\.localhost(:\d+)?")
+    posts = {f"/api/{n}": getattr(app, n) for n in ("create", "sync", "confirm", "delete")}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -145,43 +166,41 @@ def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
             if not isinstance(body, bytes):
                 body = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(status)
-            for key, value in {"Content-Type": kind, "Content-Length": len(body), "Content-Security-Policy": CSP,
-                               "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-                               "Cache-Control": "no-store", **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
+            origin = self.headers.get("Origin", "")
+            if page.fullmatch(origin):
+                headers |= {"Access_Control_Allow_Origin": origin, "Vary": "Origin"}
+            for key, value in {"Content-Type": kind, "Content-Length": len(body), "X-Content-Type-Options": "nosniff",
+                               "Content-Security-Policy": "default-src 'none'", "Cache-Control": "no-store",
+                               **{k.replace("_", "-"): v for k, v in headers.items()}}.items():
                 self.send_header(key, str(value))
             self.end_headers()
             self.wfile.write(body)
 
         def allowed(self) -> bool:
-            # The Host check stops other websites from reaching the app under their own name.
-            if self.headers.get("Host") not in (f"127.0.0.1:{port_()}", f"localhost:{port_()}"):
-                self.reply(403, {"error": "Wrong address."})
-                return False
-            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(f"annotator{port_()}")
-            if cookie is None or not secrets.compare_digest(cookie.value, token):
-                self.reply(403, b"<!doctype html><meta charset=utf-8><p>Open the address that frameshift-annotator printed when it started.", "text/html; charset=utf-8")
-                return False
-            return True
+            # The Host check stops other websites from reaching the service under their own name.
+            if (self.headers.get("Host") == f"127.0.0.1:{port_()}" and page.fullmatch(self.headers.get("Origin", ""))
+                    and secrets.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode())):
+                return True
+            self.reply(403, {"error": "Refused."})
+            return False
+
+        def do_OPTIONS(self):
+            self.reply(204, Access_Control_Allow_Headers="authorization, content-type", Access_Control_Allow_Methods="GET, POST",
+                       Access_Control_Max_Age="600")
 
         def do_GET(self):
-            url = urlparse(self.path)
-            query = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if url.path == "/" and "token" in query and secrets.compare_digest(query["token"].encode(), token.encode()):
-                return self.reply(303, Location="/", Set_Cookie=f"annotator{port_()}={token}; HttpOnly; SameSite=Strict; Path=/")
             if not self.allowed():
                 return
+            url = urlparse(self.path)
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
             try:
                 if url.path == "/api/index":
                     return self.reply(200, app.index())
                 if url.path == "/api/document":
                     return self.reply(200, app.document(query.get("path", "")))
-                if url.path == "/asset":
-                    path = app.asset(query.get("name", ""))
-                    if path:
-                        return self.reply(200, path.read_bytes(), IMAGES[path.suffix.lower()])
-                name = {"/": "index.html", "/app.js": "app.js"}.get(url.path)
-                if name:
-                    return self.reply(200, (STATIC / name).read_bytes(), "text/html; charset=utf-8" if name.endswith("html") else "text/javascript; charset=utf-8")
+                path = app.asset(query.get("name", "")) if url.path == "/asset" else None
+                if path:
+                    return self.reply(200, path.read_bytes(), IMAGES[path.suffix.lower()])
                 self.reply(404, {"error": "Not found."})
             except (StoreError, OSError) as error:
                 self.reply(400, {"error": str(error)})
@@ -189,9 +208,8 @@ def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
         def do_POST(self):
             if not self.allowed():
                 return
-            action = {f"/api/{n}": getattr(app, n) for n in ("create", "update", "confirm", "keep", "delete")}.get(self.path)
-            if action is None or self.headers.get("Content-Type") != "application/json" or self.headers.get("Origin") not in (
-                    f"http://127.0.0.1:{port_()}", f"http://localhost:{port_()}"):
+            action = posts.get(self.path)
+            if action is None or self.headers.get("Content-Type") != "application/json":
                 return self.reply(403, {"error": "Refused."})
             try:
                 length = int(self.headers["Content-Length"])
@@ -209,7 +227,7 @@ def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
 
     class Server(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
-            # The browser drops image requests when you leave a page. That is not an error.
+            # The browser drops requests when you leave a page. That is not an error.
             if not isinstance(sys.exc_info()[1], ConnectionError):
                 super().handle_error(request, client_address)
 
@@ -219,30 +237,47 @@ def make_server(app: App, port: int, token: str) -> ThreadingHTTPServer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Annotate the Markdown sources in a library folder.")
+    parser = argparse.ArgumentParser(description="Comment on the Markdown sources of a library, in Open Artifacts.")
     parser.add_argument("--library", type=Path, help="folder that contains raw/; remembered on this PC")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
+    settings = host.Settings()
     if args.library:
         library = args.library.resolve()
-    elif SETTINGS.is_file():
-        library = Path(json.loads(SETTINGS.read_text(encoding="utf-8"))["library"])
+    elif settings.library:
+        library = settings.library
     else:
         sys.exit("Say where your notes are the first time: frameshift-annotator --library PATH")
     app = App(library)
-    if args.library:
-        SETTINGS.write_text(json.dumps({"library": str(library)}, ensure_ascii=False), encoding="utf-8")
+    try:
+        page = host.prepare(settings, app.library)
+    except host.HostError as error:
+        sys.exit(str(error))
     token = secrets.token_urlsafe(24)
-    server = make_server(app, args.port, token)
-    url = f"http://127.0.0.1:{server.server_address[1]}/?token={token}"
-    print(f"Annotating {library}\nOpen {url}\nPress Ctrl+C to stop.", flush=True)
+    try:
+        server = make_server(app, args.port, token, page.id)
+    except OSError:
+        sys.exit(f"Port {args.port} is in use. The annotator may already be running. If not, choose another with --port.")
+    app.bridge = Bridge(app, page.root, settings.folder / f"{page.id}.json")
+    stop = threading.Event()
+    try:
+        app.bridge.poll()
+    except (StoreError, OSError) as error:
+        print(error, file=sys.stderr)
+    threading.Thread(target=watch, args=(app.bridge, stop), daemon=True).start()
+    page.connect(f"http://127.0.0.1:{server.server_address[1]}", token)
+    print(f"Library {app.library}\nOpen {page.url}\nPress Ctrl+C to stop.", flush=True)
     if not args.no_browser:
-        webbrowser.open(url)
+        webbrowser.open(page.url)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        stop.set()
+        app.lock.acquire(timeout=10)  # let a sync finish, or its lock file stays behind
 
 
 if __name__ == "__main__":

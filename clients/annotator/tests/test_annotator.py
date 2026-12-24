@@ -4,9 +4,13 @@ import threading
 
 import pytest
 
+from frameshift_annotator import bridge as bridge_module
+from frameshift_annotator import host
+from frameshift_annotator.bridge import Bridge, anchor
 from frameshift_annotator.passages import PassageError, Source
 from frameshift_annotator.server import App, make_server
 from frameshift_annotator.store import Changed, Store, StoreError, parse
+from frameshift_annotator.store import render as render_note
 
 DOC = """---
 title: Test
@@ -50,7 +54,7 @@ def cut(library, a, b=None, nth=0):
 
 def add(library, *args, comment="note", **kw):
     source, passages = cut(library, *args, **kw)
-    return Store(library).create("raw/a.md", source.hash, passages, comment, "commenting")
+    return Store(library).create("raw/a.md", source.hash, passages, comment)
 
 
 def only(library):
@@ -127,30 +131,22 @@ def test_offsets_count_utf16_and_reject_half_a_character(library):
         source.from_utf16(emoji + 1)
 
 
-def test_two_pcs_editing_one_comment_is_a_choice(library):
-    id_ = add(library, "Intro line.")
-    store = Store(library)
-    main = store.folder / f"{id_}.md"
-    copy = store.folder / f"{id_}-OTHER-PC.md"
-    copy.write_text(main.read_text("utf-8").replace("\nnote\n", "\nfrom the other PC\n"), "utf-8")
-    versions = store.load()[0][id_]
-    assert [v["comment"] for v in versions] == ["note", "from the other PC"]
-    with pytest.raises(Changed):
-        store.update(id_, versions[0]["rev"], comment="x", purpose="commenting")
-    with pytest.raises(Changed):
-        store.delete(id_, versions[0]["rev"])
-    store.keep(id_, versions[1]["rev"])
-    assert only(library)["comment"] == "from the other PC" and main.exists() and not copy.exists()
-    assert len(list((store.folder / ".trash").iterdir())) == 2  # nothing is really deleted
-
-
 def test_stale_edit_is_refused(library):
     id_ = add(library, "Intro line.")
     store, rev = Store(library), only(library)["rev"]
-    store.update(id_, rev, comment="first", purpose="commenting")
+    store.update(id_, rev, comment="first")
     with pytest.raises(Changed):
-        store.update(id_, rev, comment="second", purpose="commenting")
+        store.update(id_, rev, comment="second")
     assert only(library)["comment"] == "first"
+
+
+def test_replies_that_look_like_the_file_format_are_kept(library):
+    texts = ["## Reply\nx", "\\## Reply", "a\n## Comment\n## Reply\n\n\\\\## Reply\n---\n> b"]
+    source, passages = cut(library, "Intro line.")
+    replies = [{"id": f"m_{i}", "by": "agent", "at": "2026-01-01T00:00:00.000Z", "text": t} for i, t in enumerate(texts)]
+    Store(library).create("raw/a.md", source.hash, passages, texts[2], replies=replies, status="resolved")
+    note = only(library)
+    assert (note["comment"], note["replies"], note["status"]) == (texts[2], replies, "resolved")
 
 
 def test_unreadable_files_are_reported_not_hidden(library):
@@ -177,28 +173,31 @@ def test_annotations_folder_that_is_a_link_is_refused(library, tmp_path_factory)
         add(library, "Intro line.")
 
 
-def test_server_refuses_strangers_and_only_serves_raw(library):
+def test_server_answers_only_its_own_page_and_only_serves_raw(library):
     (library / "secret.md").write_text("secret", "utf-8")
-    server = make_server(App(library), 0, "right-token")
+    server = make_server(App(library), 0, "right-token", "art_1")
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def call(method, path, body=None, **headers):
         connection = http.client.HTTPConnection("127.0.0.1", port)
-        base = {"Host": f"127.0.0.1:{port}", "Cookie": f"annotator{port}=right-token"}
+        base = {"Host": f"127.0.0.1:{port}", "Authorization": "Bearer right-token", "Origin": "http://art_1.frame.localhost:4800"}
         if body is not None:
-            base |= {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{port}"}
+            base["Content-Type"] = "application/json"
         connection.request(method, path, body, {k: v for k, v in (base | headers).items() if v})
-        return connection.getresponse().status
+        answer = connection.getresponse()
+        call.shared = answer.headers["Access-Control-Allow-Origin"]
+        return answer.status
 
     try:
         assert server.server_address[0] == "127.0.0.1"
-        assert call("GET", "/api/index") == 200
-        assert call("GET", "/api/index", Cookie="") == 403
-        assert call("GET", "/api/index", Cookie=f"annotator{port}=wrong") == 403
-        assert call("GET", "/api/index", Host="evil.example") == 403
-        assert call("GET", "/?token=wrong", Cookie="") == 403
-        assert call("POST", "/api/delete", "{}", Origin="http://evil.example") == 403
+        assert call("GET", "/api/index") == 200 and call.shared == "http://art_1.frame.localhost:4800"
+        for wrong in ({"Authorization": ""}, {"Authorization": "Bearer wrong"}, {"Host": "evil.example"}):
+            assert call("GET", "/api/index", **wrong) == 403
+        for origin in ("", "http://evil.example", "http://art_2.frame.localhost:4800", "http://art_1.frame.localhost.evil.example"):
+            assert call("GET", "/api/index", Origin=origin) == 403 and call.shared is None
+            assert call("OPTIONS", "/api/index", Origin=origin) == 204 and call.shared is None
+            assert call("POST", "/api/delete", "{}", Origin=origin) == 403
         assert call("POST", "/api/delete", "{}") == 400
         for path in ("secret.md", "raw/../secret.md", "../x.md"):
             assert call("GET", f"/api/document?path={path}") == 400
@@ -224,3 +223,198 @@ def test_images_are_found_with_one_scan_for_many_missing_names(library, monkeypa
     (library / "raw/assets/new.png").write_bytes(b"x")
     monkeypatch.setattr("frameshift_annotator.server.time.monotonic", lambda: float("inf"))
     assert app.asset("new.png")
+
+
+# ---- comments of the page and files in annotations/
+
+
+class PC:
+    """One computer: its own copy of the synced folder and its own Open Artifacts page."""
+
+    def __init__(self, library, home):
+        self.library = library
+        self.root = home / "page"
+        self.root.mkdir(parents=True)
+        self.bridge = Bridge(App(library), self.root, home / "state.json")
+        self.count = 0
+
+    def sync(self):
+        self.bridge.sync()
+        assert not self.bridge.problems
+        return self
+
+    def doc(self):
+        return json.loads((self.root / "comments.json").read_text("utf-8"))
+
+    @property
+    def threads(self):
+        return self.doc()["threads"] if (self.root / "comments.json").exists() else []
+
+    def write(self, threads):
+        (self.root / "comments.json").write_text(json.dumps({"version": 1, "next": 90, "threads": threads}), "utf-8")
+
+    def message(self, text, kind="user"):
+        self.count += 1
+        return {"id": f"m_{self.root.parent.name}{self.count}", "author": {"kind": kind, "name": "x"}, "text": text,
+                "at": f"2026-01-01T00:00:{self.count:02}.000Z"}
+
+    def comment(self, text, quote="Intro line.", number=1):
+        source = Source(self.library, "raw/a.md")
+        start = source.to_utf16(source.text.index(quote))
+        mark = anchor(f"a-20260101T000000Z-{number:06x}", "raw/a.md", source.hash[7:19], start, start + len(quote))
+        self.write(self.threads + [{"id": f"c_{number}", "n": number, "anchor": mark, "label": quote, "status": "open",
+                                    "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+                                    "messages": [self.message(text)]}])
+        return self.sync()
+
+    def change(self, fn):
+        threads = self.threads
+        fn(threads)
+        self.write(threads)
+        return self
+
+    def said(self):
+        return [[m["text"] for m in t["messages"]] + [t["status"]] for t in self.threads]
+
+
+@pytest.fixture
+def pcs(library, tmp_path_factory):
+    """Two PCs on one folder, as after a finished sync."""
+    home = tmp_path_factory.mktemp("home")
+    return PC(library, home / "a"), PC(library, home / "b")
+
+
+def test_a_comment_travels_to_the_other_pc_with_replies_edits_and_status(library, pcs):
+    a, b = pcs
+    a.comment("Why?")
+    assert only(library)["comment"] == "Why?" and only(library)["passages"][0]["quote"] == "Intro line."
+    assert b.sync().said() == [["Why?", "open"]]
+    b.change(lambda t: t[0]["messages"].append(b.message("Because.", "agent"))).sync()
+    a.sync().change(lambda t: (t[0]["messages"][0].update(text="Why this?"), t[0].update(status="resolved"))).sync()
+    assert b.sync().said() == a.said() == [["Why this?", "Because.", "resolved"]]
+    assert b.threads[0]["messages"][1]["author"]["kind"] == "agent"
+    before = (a.doc(), b.doc(), only(library))
+    assert (a.sync().doc(), b.sync().doc(), only(library)) == before  # nothing left to do
+
+
+def test_a_comment_deleted_on_one_pc_goes_on_the_other_and_a_copy_stays(library, pcs):
+    a, b = pcs
+    a.comment("Why?")
+    b.sync().change(lambda t: t.clear()).sync()
+    assert a.sync().threads == [] and Store(library).load() == ({}, [])
+    assert len(list((library / "annotations/.trash").iterdir())) == 1
+
+
+def test_a_comment_deleted_here_but_changed_there_comes_back(library, pcs):
+    a, b = pcs
+    a.comment("Why?")
+    b.sync().change(lambda t: t[0]["messages"][0].update(text="Changed")).sync()
+    assert a.change(lambda t: t.clear()).sync().said() == [["Changed", "open"]]
+
+
+def test_an_edited_file_changes_the_comment(library, pcs):
+    a, _ = pcs
+    a.comment("Why?")
+    file = next((library / "annotations").glob("*.md"))
+    file.write_text(file.read_text("utf-8").replace("Why?", "Written in an editor"), "utf-8")
+    assert a.sync().said() == [["Written in an editor", "open"]]
+
+
+def test_edits_on_both_sides_are_joined_without_losing_text(library, pcs):
+    a, b = pcs
+    a.comment("Why?")
+    b.sync().change(lambda t: t[0]["messages"][0].update(text="From B")).sync()
+    a.change(lambda t: (t[0]["messages"][0].update(text="From A"), t[0]["messages"].append(a.message("A reply")))).sync()
+    [[*texts, status]] = a.said()
+    joined = "\n".join(texts)
+    assert "From A" in joined and "From B" in joined and "A reply" in joined and "Why?" not in joined
+    assert b.sync().said() == a.said()
+
+
+def test_conflict_copies_are_joined_the_same_on_both_pcs(library, pcs, tmp_path):
+    a, _ = pcs
+    a.comment("Why?")
+    main = next((library / "annotations").glob("*.md"))
+    note = parse(main.read_text("utf-8"))
+    texts = [render_note(note | {"comment": c, "modified": m}) for c, m in
+             (("From A", "2026-01-02T00:00:00.000Z"), ("From B", "2026-01-03T00:00:00.000Z"))]
+    results = []
+    for order in (texts, texts[::-1]):  # OneDrive may keep either one under the main name
+        for path in (library / "annotations").glob("*.md"):
+            path.unlink()
+        main.write_text(order[0], "utf-8", newline="\n")
+        main.with_name(main.stem + "-OTHER-PC.md").write_text(order[1], "utf-8", newline="\n")
+        app = App(library)
+        [versions] = app.store.load()[0].values()
+        app.store.merge(versions, {"comment": "Why?", "status": "open", "replies": []})
+        [file] = (library / "annotations").glob("*.md")
+        results.append(file.read_bytes())
+    assert results[0] == results[1] and b"From A" in results[0] and b"From B" in results[0]
+    assert a.sync().said()[0][0] == "From B"
+
+
+def test_a_highlight_has_no_thread_until_it_gets_a_comment(library, pcs):
+    a, _ = pcs
+    source, passages = cut(library, "Intro line.")
+    id_ = Store(library).create("raw/a.md", source.hash, passages)
+    assert a.sync().threads == [] and only(library)["purpose"] == "highlighting"
+    a.write([{"id": "c_1", "n": 1, "anchor": anchor(id_, "raw/a.md", source.hash[7:19], 0, 1), "label": "", "status": "open",
+              "createdAt": "x", "updatedAt": "x", "messages": [a.message("Now a comment")]}])
+    a.sync()
+    assert only(library)["comment"] == "Now a comment" and only(library)["purpose"] == "commenting"
+    assert only(library)["passages"][0]["quote"] == "Intro line."
+
+
+@pytest.mark.parametrize("content", [None, '{"threads": []}', "{broken", ""])
+def test_a_lost_or_damaged_comments_file_deletes_nothing(library, pcs, content):
+    a, _ = pcs
+    for number in range(1, 6):
+        a.comment(f"Comment {number}", number=number)
+    file = a.root / "comments.json"
+    file.unlink() if content is None else file.write_text(content, "utf-8")
+    try:
+        a.sync()
+    except StoreError:  # unreadable: wait for a readable one
+        file.unlink()
+        a.sync()
+    assert len(a.threads) == len(Store(library).load()[0]) == 5
+
+
+def test_a_comment_on_a_changed_source_is_reported_and_kept(library, pcs):
+    a, _ = pcs
+    source = Source(library, "raw/a.md")
+    write(library, DOC + "more\n")
+    a.write([{"id": "c_1", "n": 1, "anchor": anchor("a-20260101T000000Z-000001", "raw/a.md", source.hash[7:19], 0, 5),
+              "label": "", "status": "open", "messages": [a.message("x")]},
+             {"id": "c_2", "n": 2, "anchor": '{"path":"","x":0.5,"y":0.5}', "label": "", "status": "open", "messages": [a.message("y")]}])
+    a.bridge.sync()
+    assert "The source changed" in a.bridge.problems["a-20260101T000000Z-000001"]
+    assert len(a.threads) == 2 and Store(library).load() == ({}, [])
+
+
+def test_the_lock_of_open_artifacts_is_respected(library, pcs, monkeypatch):
+    a, _ = pcs
+    a.comment("Why?")
+    lock = a.root / "comments.json.lock"
+    lock.write_text("")
+    monkeypatch.setattr(bridge_module, "WAIT_SECONDS", 0.1)
+    with pytest.raises(StoreError):
+        a.sync()
+    monkeypatch.setattr(bridge_module, "STALE_SECONDS", -1)  # left behind by a crash
+    a.sync()
+    assert not lock.exists()
+
+
+def test_a_type_folder_that_is_not_ours_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPEN_ARTIFACTS_USER_TYPES", str(tmp_path))
+    host._install_type()
+    assert (tmp_path / host.SLUG / "artifact-type/page.js").is_file()
+    (tmp_path / host.SLUG / "artifact-type.json").write_text('{"uid": "other"}', "utf-8")
+    with pytest.raises(host.HostError):
+        host._install_type()
+
+
+def test_a_missing_open_artifacts_is_explained(monkeypatch):
+    monkeypatch.setenv("FRAMESHIFT_OPEN_ARTIFACTS", "no-such-program")
+    with pytest.raises(host.HostError, match="npm install"):
+        host._run("daemon", "ensure")

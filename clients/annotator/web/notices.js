@@ -12,4 +12,4 @@ for (const [dir, info] of Object.entries(lock.packages).sort(([a], [b]) => (a < 
     : `Licence: ${info.license}`;
   parts.push(`${dir.replace(/^.*node_modules\//, '')} ${info.version}\n\n${text}`);
 }
-fs.writeFileSync('frameshift_annotator/static/NOTICES.txt', parts.join('\n\n---\n\n') + '\n');
+fs.writeFileSync('frameshift_annotator/type/artifact-type/NOTICES.txt', parts.join('\n\n---\n\n') + '\n');

@@ -1,0 +1,12 @@
+{
+  "slug": "source-library",
+  "uid": "e8c9d9b0-9168-4d51-8e45-e5a487b1b36a",
+  "name": "Source library",
+  "title": "Source library",
+  "description": "The Markdown sources of one library on this computer, to read, highlight and comment on. Made by frameshift-annotator.",
+  "artifactTitle": "Library",
+  "version": "0.2.0",
+  "skill": "SKILL.md",
+  "intents": ["source-library"],
+  "when": "Never on your own: frameshift-annotator makes the one page that each library needs."
+}

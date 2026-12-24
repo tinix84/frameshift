@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Source library</title>
+    <link rel="stylesheet" href="artifact-type/style.css" />
+  </head>
+  <body>
+    <main id="list" hidden>
+      <h1>Library</h1>
+      <div class="tools">
+        <input id="search" type="search" placeholder="Search file names" aria-label="Search file names" />
+        <label><input id="only" type="checkbox" /> With annotations</label>
+      </div>
+      <div id="notices"></div>
+      <ul id="files"></ul>
+      <p id="none" class="quiet" hidden></p>
+    </main>
+    <main id="reader" hidden>
+      <button id="back" type="button">← Library</button>
+      <h1 id="title"></h1>
+      <p id="about" class="quiet"></p>
+      <div id="checks"></div>
+      <article id="content"></article>
+    </main>
+    <main id="off" hidden>
+      <h1 id="off-title"></h1>
+      <p id="off-text"></p>
+      <button id="retry" type="button">Try again</button>
+    </main>
+    <div id="bubble" role="toolbar" aria-label="Marked text" data-comment-pass hidden></div>
+    <p id="status" role="status" hidden></p>
+    <script>
+      // artifact.json
+      var key = "source-library";
+      var capabilities = { "artifact": {}, "comments": {} };
+      var monitoring = {};
+      // end of artifact.json
+    </script>
+    <script type="module" src="artifact-type/page.js"></script>
+  </body>
+</html>

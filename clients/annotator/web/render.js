@@ -4,6 +4,11 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkRehype from 'remark-rehype';
 
+let loadAsset = () => Promise.reject(); // image file name -> address the browser can show
+export const useAssets = (load) => {
+  loadAsset = load;
+};
+
 const maps = new WeakMap(); // Text node -> [start, end) source offsets per character
 
 // Align rendered characters with source characters. Only known Markdown syntax may be skipped.
@@ -159,16 +164,16 @@ function image(parent, target, alt) {
     return;
   }
   const img = document.createElement('img');
-  img.loading = 'lazy';
   img.draggable = false;
   img.alt = alt || '';
-  img.onerror = () => {
+  const fail = () => {
     const box = document.createElement('span');
     box.className = 'missing';
     box.dataset.label = 'Image not found: ' + name;
     img.replaceWith(box);
   };
-  img.src = '/asset?name=' + encodeURIComponent(name);
+  img.onerror = fail;
+  loadAsset(name).then((address) => (img.src = address), fail);
   parent.append(img);
 }
 
