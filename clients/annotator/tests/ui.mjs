@@ -291,6 +291,29 @@ await a.f.evaluate(() => getSelection().removeAllRanges());
 await askOn('The heatsink sets', 'Highlight');
 await soon('the line above an answer is still marked exactly', () => texts().some((t) => t.includes('purpose: "highlighting"') && t.includes('> The heatsink sets the thermal limits of the design.\n')));
 
+// going back while a refresh is still reading the file
+let release, asked;
+const held = new Promise((r) => (release = r)),
+  reading = new Promise((r) => (asked = r));
+const slow = async (route) => {
+  asked();
+  await held;
+  await route.continue();
+};
+await a.p.route('**/api/document?*', slow);
+await a.back();
+await reading;
+await a.f.click('#back');
+await a.f.waitForSelector('#list:not([hidden])');
+const late = a.p.waitForResponse((r) => r.url().includes('/api/document?') && r.request().method() === 'GET');
+release();
+await (await late).finished();
+await a.p.waitForTimeout(300);
+ok('a late refresh does not reopen the file', (await a.f.isVisible('#list')) && !(await a.f.isVisible('#reader')));
+await a.p.unroute('**/api/document?*', slow);
+if (await a.f.isVisible('#list')) await a.f.click('#files button:has-text("Converter")');
+await a.f.waitForSelector('#content p:has-text("The heatsink sets")');
+
 // links
 await askOn('The heatsink sets', 'Link');
 ok('the page asks for the second highlight', (await a.f.textContent('#linking')).includes('The heatsink sets'));
