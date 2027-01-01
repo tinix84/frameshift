@@ -27,5 +27,6 @@ The first words of a comment say what the person asks. Read the source file arou
 | `I disagree` | nothing, unless the person sent it to you |
 
 - Start each point of a `Go deeper:` answer with what it stands on: `[source]` with a link that you opened or a quote from the file, `[inferred]` from what the file says, or `[assumed]`. Never present an inference as a source.
-- Go one level only. The person picks the point to go deeper on, for example by replying `Go deeper: 2`.
+- Go one level only. The person picks the point to go deeper on.
+- A comment can end with a quoted line (`> …`). It is then about that one point of an earlier answer. Start your reply with the same quoted line, unchanged, so that the page shows the answer under that point.
 - Do not resolve the thread. The person does that when the answer is enough.

@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlparse
 from frameshift_annotator import host, transcript
 from frameshift_annotator.bridge import Bridge
 from frameshift_annotator.passages import PassageError, Source
-from frameshift_annotator.store import Changed, Store, StoreError
+from frameshift_annotator.store import Changed, Store, StoreError, links
 
 # Written out, because Python's own table can be changed by the Windows registry.
 IMAGES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -95,7 +95,15 @@ class App:
     def document(self, path: str) -> dict:
         source = self.source(path)
         out = []
-        for id_, versions in self.store.load()[0].items():
+        notes = self.store.load()[0]
+        named = {id_: links(versions[0]) for id_, versions in notes.items()}
+
+        def other(id_: str, back: bool) -> dict:
+            found = notes.get(id_)
+            return {"id": id_, "back": back, "path": found and found[0]["source"],
+                    "quote": found and found[0]["passages"][0]["quote"]}
+
+        for id_, versions in notes.items():
             note = versions[0]  # several versions are joined at the next sync
             if note["source"] != path:
                 continue
@@ -105,7 +113,8 @@ class App:
                 if "start" in place:
                     place["start"], place["end"] = source.to_utf16(place["start"]), source.to_utf16(place["end"])
                 places.append({**place, "quote": passage["quote"], "evidence": passage["evidence"]})
-            out.append({k: note[k] for k in ("id", "rev", "comment", "status")} | {"places": places})
+            joined = [other(i, False) for i in named[id_]] + [other(i, True) for i in named if id_ in named[i]]
+            out.append({k: note[k] for k in ("id", "rev", "comment", "status", "replies")} | {"places": places, "links": joined})
         return {"path": path, "text": source.text, "hash": source.hash, "annotations": out, "problems": self.problems()}
 
     def create(self, q: dict) -> dict:

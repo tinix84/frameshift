@@ -38,12 +38,15 @@ Open Artifacts sends anonymous daily counts from the second day on. `open-artifa
 | Ask for source | a source for or against it | yes |
 | Explain term | what it means here | yes |
 | Disagree | your objection, kept with the line | no |
+| Link | a link to another passage, in this file or another one | no |
 
-The answer appears beside the line. To go one level further, reply `Go deeper: 2` for the second point and use **Send to Claude**.
+The answer appears under the line, as points. Click **+** beside a point to expand that point, as deep as you want. Click **Go deeper** above an answer to fold it away.
+
+To link two passages, pick **Link** on the first one, then select the second one and click **Link here**, or click an existing highlight. Both ends show the link. In the file it is an Obsidian link to the other annotation.
 
 Claude reads the source file to answer, so the transcript goes to Anthropic under your own Claude account. If Claude is not waiting, the highlight is saved. Ask Claude to check the page.
 
-The annotation file has the intent in its `purpose` property: `deep_more`, `ask_for_source`, `unclear_term` or `disagree`. You can filter on it in Obsidian.
+The annotation file has the intent in its `purpose` property: `deep_more`, `ask_for_source`, `unclear_term`, `disagree` or `crosslink`. You can filter on it in Obsidian.
 
 ## Use
 

@@ -17,7 +17,8 @@ STATUSES = ("open", "resolved")
 COMMENT, REPLY = "## Comment", "## Reply"
 # The page starts a comment with one of these words when the person picks an intent (ADR-0037 names them).
 INTENTS = {"Go deeper:": "deep_more", "Ask for source:": "ask_for_source", "Explain term:": "unclear_term",
-           "I disagree": "disagree"}
+           "I disagree": "disagree", "Link:": "crosslink"}
+LINK = re.compile(r"\[\[(a-\d{8}T\d{6}Z-[0-9a-f]{6})(?:\|[^\]\n]*)?\]\]")  # Obsidian reads it as a link to that file
 FIELDS = ("evidence", "before", "after")
 REPLY_FIELDS = ("id", "by", "at")
 
@@ -44,6 +45,11 @@ def purpose(comment: str) -> str:
     comment = comment.strip()
     intent = next((name for words, name in INTENTS.items() if comment.startswith(words)), "commenting")
     return intent if comment else "highlighting"
+
+
+def links(note: dict) -> list[str]:
+    """The annotations that this one names, in its comment or a reply."""
+    return list(dict.fromkeys(LINK.findall("\n".join([note["comment"], *(r["text"] for r in note["replies"])]))))
 
 
 def _escape(text: str) -> str:

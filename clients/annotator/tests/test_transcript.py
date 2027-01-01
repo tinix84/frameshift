@@ -1,7 +1,7 @@
 import pytest
 
 from frameshift_annotator.passages import Source
-from frameshift_annotator.store import StoreError, purpose
+from frameshift_annotator.store import StoreError, links, purpose
 from frameshift_annotator.transcript import add, to_markdown
 
 VTT = """WEBVTT
@@ -81,5 +81,11 @@ def test_add_writes_a_new_source_and_never_replaces_one(tmp_path):
 
 
 def test_the_intent_is_the_purpose():
-    assert [purpose(c) for c in ("", "Note", "Go deeper: what?", "Ask for source: x", "Explain term: y", "I disagree with this.")] == [
-        "highlighting", "commenting", "deep_more", "ask_for_source", "unclear_term", "disagree"]
+    assert [purpose(c) for c in ("", "Note", "Go deeper: what?", "Ask for source: x", "Explain term: y", "I disagree with this.", "Link: [[x]]")] == [
+        "highlighting", "commenting", "deep_more", "ask_for_source", "unclear_term", "disagree", "crosslink"]
+
+
+def test_links_are_read_from_the_comment_and_the_replies():
+    one, two = "a-20270101T000000Z-000001", "a-20270101T000000Z-000002"
+    note = {"comment": f"Link: [[{one}|some text]] and [[Another note]]", "replies": [{"text": f"See [[{two}]] and [[{one}]]"}]}
+    assert links(note) == [one, two]

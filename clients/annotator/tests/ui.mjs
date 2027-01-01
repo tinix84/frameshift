@@ -231,6 +231,7 @@ const askOn = async (words, intent) => {
   await a.p.keyboard.press('Escape');
   const box = await a.f.evaluate((words) => {
     const block = [...document.querySelectorAll('#content p, #content h1')].find((e) => e.textContent.includes(words));
+    block.scrollIntoView({ block: 'center' });
     const r = block.getBoundingClientRect();
     return [r.left + 20, r.top + 10];
   }, words);
@@ -250,13 +251,68 @@ const request = JSON.stringify(await waits);
 ok('a waiting agent gets the highlight', request.includes('Ask for source: what supports this?') && request.includes('raw/Converter.md'), request);
 const thread_id = /;thread=(\w+)/.exec(request)?.[1];
 await agent.call('ArtifactComments', { action: 'reply', url: page, thread_id, text: '[assumed] No source found yet.' });
-await soon('the answer shows beside the text', () => a.says('No source found yet.'));
+await soon('the answer shows under the line', async () => (await a.f.textContent('#content .answers')).includes('No source found yet.'));
 await soon('the answer is saved as the agent\'s', () => texts().some((t) => t.includes('No source found yet.') && t.includes('"by": "agent"') && t.includes('purpose: "ask_for_source"')));
 await a.p.screenshot({ path: shots + '/answer.png' });
+
+// an answer is a list of points, and each point can be expanded
+const answerNext = async (expect, text) => {
+  const got = JSON.stringify(await agent.call('ArtifactComments', { action: 'wait', timeout_ms: 20000 }));
+  ok('the agent gets: ' + expect, got.includes(expect), got);
+  const id = /;thread=(\w+)/.exec(got)?.[1];
+  await agent.call('ArtifactComments', { action: 'reply', url: page, thread_id: id, text });
+};
+const point = (words) => a.f.locator('.answer li, .answer > p').filter({ hasText: words }).last();
+const expand = async (words, intent) => {
+  await point(words).locator('.point').first().click();
+  await a.press(intent);
+};
+await askOn('The heatsink sets', 'Go deeper');
+await answerNext('Go deeper: what does this rest on', '1. [inferred] Heat must **leave** the case.\n2. [assumed] The air is at 40 C.');
+await soon('each point of an answer is shown under the line', async () => (await a.f.locator('.answer li').count()) === 2);
+await expand('The air is', 'Ask for source');
+await expand('Heat must', 'Go deeper');
+await soon('both questions wait under their points', async () => (await a.f.locator('li .ask:has-text("Waiting for Claude")').count()) === 2);
+const threads = JSON.parse((await agent.call('ArtifactComments', { action: 'read', url: page })).content[0].text).threads;
+const heat = threads.find((t) => t.messages.length === 4).id;
+const answer = (text) => agent.call('ArtifactComments', { action: 'reply', url: page, thread_id: heat, text });
+await answer('> [inferred] Heat must leave the case.\n\n1. [assumed] Conduction comes first.');
+await answer('> [assumed] The air is at 40 C.\n\nNo source was found.');
+await soon('each answer goes under its own point, in any order', async () =>
+  (await a.f.locator('.answer > ol > li:has-text("Heat must") .answer:has-text("Conduction comes first")').count()) === 1 &&
+  (await a.f.locator('.answer > ol > li:has-text("The air is") .answer:has-text("No source was found")').count()) === 1);
+await expand('Conduction comes first', 'Disagree');
+await soon('a disagreement on a deeper point is shown there', async () => (await a.f.locator('li:has-text("Conduction") .ask:has-text("You disagree")').count()) >= 1);
+ok('the whole tree is one annotation file', texts().filter((t) => t.includes('Conduction comes first')).length === 1);
+await a.p.screenshot({ path: shots + '/tree.png' });
+await a.drag('Heat must', 'the case');
+ok('text of an answer is not taken for the source', !(await a.f.isVisible('#bubble')));
+await a.f.evaluate(() => getSelection().removeAllRanges());
+await askOn('The heatsink sets', 'Highlight');
+await soon('the line above an answer is still marked exactly', () => texts().some((t) => t.includes('purpose: "highlighting"') && t.includes('> The heatsink sets the thermal limits of the design.\n')));
+
+// links
+await askOn('The heatsink sets', 'Link');
+ok('the page asks for the second highlight', (await a.f.textContent('#linking')).includes('The heatsink sets'));
+await a.f.click('#back');
+await a.f.click('#files button:has-text("Second")');
+await a.f.waitForSelector('#content p:has-text("Other text")');
+await a.p.keyboard.press('Escape');
+await a.drag('Other', 'text');
+await a.press('Link here');
+await soon('a link is saved as an Obsidian link', () => texts().some((t) => /purpose: "crosslink"[^]*Link: \[\[a-\w+-\w+\|Other text/.test(t)));
+const target = /Link: \[\[(a-[\w-]+)/.exec(texts().find((t) => t.includes('"crosslink"')))[1];
+ok('the link names the other annotation file', files().includes(target + '.md'));
+await soon('the other end shows where the link comes from', async () => (await a.f.textContent('#content')).includes('Linked from The heatsink sets'));
+await a.f.click('.joined button');
+await soon('a click follows the link', async () => (await a.f.textContent('#title')) === 'Converter notes' && (await a.f.textContent('#content')).includes('Linked to Other text in Second'));
+await a.p.screenshot({ path: shots + '/link.png' });
+
 await askOn('Buck converter', 'Disagree');
 await soon('a disagreement is saved', () => has('purpose: "disagree"'));
-const sent = JSON.stringify(await agent.call('ArtifactComments', { action: 'read', url: page }));
-ok('a disagreement is not sent', (sent.match(/sentAt/g) || []).length === 2, sent);
+const all = JSON.parse((await agent.call('ArtifactComments', { action: 'read', url: page })).content[0].text).threads;
+const objection = all.find((t) => t.messages[0].text === 'I disagree with this.');
+ok('a disagreement is not sent', objection && !objection.agent, JSON.stringify(objection));
 agent.stop();
 
 // the source changes on disk
