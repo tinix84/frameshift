@@ -115,8 +115,19 @@ async function comment(source, text, id) {
 }
 
 // ---- library
+// Where the person is. It changes when they ask for a place and again when they arrive,
+// so a slower refresh, or an older request, never takes them somewhere else.
+let visit = 0;
+async function go(address) {
+  const mine = ++visit;
+  const data = await call(address);
+  return mine === visit && ++visit ? data : null;
+}
+
 async function openList() {
-  index = await call('/api/index');
+  const next = await go('/api/index');
+  if (!next) return;
+  index = next;
   remember(null);
   doc = null;
   show('list');
@@ -172,8 +183,21 @@ function missing(m) {
 }
 
 // ---- document
+const address = (path) => '/api/document?path=' + encodeURIComponent(path);
 async function openDoc(path, id) {
-  const next = await call('/api/document?path=' + encodeURIComponent(path));
+  const next = await go(address(path));
+  if (next) await showDoc(next, id);
+}
+
+/** Read the open file again, unless the person leaves it meanwhile. */
+async function reloadDoc() {
+  const now = visit;
+  const next = await call(address(doc.path));
+  if (now === visit) await showDoc(next);
+}
+
+async function showDoc(next, id) {
+  const now = visit;
   const same = doc?.path === next.path && doc.hash === next.hash && $('content').childNodes.length;
   doc = next;
   if (!same) {
@@ -181,9 +205,10 @@ async function openDoc(path, id) {
     assets = [];
     drawn = '';
     await render(doc.text, $('content'));
+    if (now !== visit) return;
     drawHead();
   }
-  remember(path);
+  remember(doc.path);
   if ($('reader').hidden) show('reader');
   if (!same && !id) scrollTo(0, 0);
   paint();
@@ -578,7 +603,7 @@ const remembered = () => {
 const refresh = async () => {
   if (!service) return;
   await call('/api/sync', {}); // so that the files already hold what the comments say
-  if (doc) await openDoc(doc.path);
+  if (doc) await reloadDoc();
   else if (!$('list').hidden) {
     index = await call('/api/index');
     drawList();
