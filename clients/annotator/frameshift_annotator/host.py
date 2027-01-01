@@ -51,6 +51,13 @@ class Page:
         replace(self.root / "connection.json", json.dumps({"api": api, "token": token}))
 
 
+def ask(id_: str) -> str:
+    """What the person pastes into their agent app, so that it owns the page and waits for highlights."""
+    return (f"Adopt open-artifacts://artifact/{id_} and read open-artifacts://type/{SLUG} for how to answer. Read its "
+            "comments and answer those that are pending. Then call ArtifactComments wait again and again, and answer "
+            "each comment in its thread, until I tell you to stop.")
+
+
 def _run(*args: str, stdin: dict | None = None):
     command = shutil.which(os.environ.get("FRAMESHIFT_OPEN_ARTIFACTS", "open-artifacts"))
     if command is None:

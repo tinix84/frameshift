@@ -15,6 +15,9 @@ import yaml
 ID = re.compile(r"^a-\d{8}T\d{6}Z-[0-9a-f]{6}$")
 STATUSES = ("open", "resolved")
 COMMENT, REPLY = "## Comment", "## Reply"
+# The page starts a comment with one of these words when the person picks an intent (ADR-0037 names them).
+INTENTS = {"Go deeper:": "deep_more", "Ask for source:": "ask_for_source", "Explain term:": "unclear_term",
+           "I disagree": "disagree"}
 FIELDS = ("evidence", "before", "after")
 REPLY_FIELDS = ("id", "by", "at")
 
@@ -34,6 +37,13 @@ def now() -> str:
 def new_id() -> str:
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"a-{stamp}-{secrets.token_hex(3)}"
+
+
+def purpose(comment: str) -> str:
+    """What the annotation is for, as a property that a vault can filter on."""
+    comment = comment.strip()
+    intent = next((name for words, name in INTENTS.items() if comment.startswith(words)), "commenting")
+    return intent if comment else "highlighting"
 
 
 def _escape(text: str) -> str:
@@ -162,7 +172,7 @@ class Store:
         if id is not None and (not ID.match(id) or id in self.load()[0]):
             raise StoreError("This annotation ID cannot be used.")
         note = dict(id=id or new_id(), source=source, source_hash=source_hash,
-                    purpose="commenting" if comment.strip() else "highlighting", status=status,
+                    purpose=purpose(comment), status=status,
                     created=now(), modified=now(), passages=passages, comment=comment, replies=list(replies))
         self._write(note["id"] + ".md", self._checked(note))
         return note["id"]
@@ -192,7 +202,7 @@ class Store:
         if any(v["rev"] != rev for v in others):
             raise Changed("Two versions of this annotation exist. They are joined in a moment.")
         note.update(changes, modified=now())
-        note["purpose"] = "commenting" if note["comment"].strip() else "highlighting"
+        note["purpose"] = purpose(note["comment"])
         self._write(id_ + ".md", self._checked(note))
         self._discard(others, id_)
 
@@ -216,7 +226,7 @@ class Store:
         note["replies"] = sorted(replies.values(), key=lambda r: (r["at"], r["id"]))
         changed = [v["status"] for v in versions if not base or v["status"] != base["status"]]
         note["status"] = changed[-1] if changed else versions[-1]["status"]
-        note["purpose"] = "commenting" if note["comment"] else "highlighting"
+        note["purpose"] = purpose(note["comment"])
         text = self._checked(note)
         target = self.folder / (note["id"] + ".md")
         rev = hashlib.sha256(text.encode()).hexdigest()

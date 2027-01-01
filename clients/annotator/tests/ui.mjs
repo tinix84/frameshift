@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { pageFrame, shellFrame, startPC } from './host.mjs';
+import { pageFrame, shellFrame, startAgent, startPC } from './host.mjs';
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'annotator-'));
 const library = path.join(work, 'library');
@@ -224,6 +224,40 @@ await soon('it is marked', async () => (await a.painted('highlight')) === 'Buck 
 await a.clickMark('highlight');
 await a.press('Remove highlight');
 await soon('removing it keeps a copy in .trash', () => files().length === 2 && fs.readdirSync(dir + '/.trash').length >= 1);
+
+// a line, its intents and an agent that answers them
+const page = 'open-artifacts://artifact/' + pcs[0].url.split('/').pop();
+const askOn = async (words, intent) => {
+  await a.p.keyboard.press('Escape');
+  const box = await a.f.evaluate((words) => {
+    const block = [...document.querySelectorAll('#content p, #content h1')].find((e) => e.textContent.includes(words));
+    const r = block.getBoundingClientRect();
+    return [r.left + 20, r.top + 10];
+  }, words);
+  await a.p.mouse.move(...(await a.at(...box)));
+  await a.f.click('#line');
+  await a.press(intent);
+};
+await askOn('Switching losses', 'Go deeper');
+await soon('one click marks the whole line and saves the intent', () => has('purpose: "deep_more"') && has('> Switching losses rise with frequency.\n'));
+await soon('the page says that no agent waits', async () => (await a.f.textContent('#status')).includes('Claude is not waiting'));
+const agent = startAgent(pcs[0]);
+await agent.start();
+await agent.call('Artifact', { action: 'adopt', url: page });
+const waits = agent.call('ArtifactComments', { action: 'wait', timeout_ms: 20000 });
+await askOn('Dead time', 'Ask for source');
+const request = JSON.stringify(await waits);
+ok('a waiting agent gets the highlight', request.includes('Ask for source: what supports this?') && request.includes('raw/Converter.md'), request);
+const thread_id = /;thread=(\w+)/.exec(request)?.[1];
+await agent.call('ArtifactComments', { action: 'reply', url: page, thread_id, text: '[assumed] No source found yet.' });
+await soon('the answer shows beside the text', () => a.says('No source found yet.'));
+await soon('the answer is saved as the agent\'s', () => texts().some((t) => t.includes('No source found yet.') && t.includes('"by": "agent"') && t.includes('purpose: "ask_for_source"')));
+await a.p.screenshot({ path: shots + '/answer.png' });
+await askOn('Buck converter', 'Disagree');
+await soon('a disagreement is saved', () => has('purpose: "disagree"'));
+const sent = JSON.stringify(await agent.call('ArtifactComments', { action: 'read', url: page }));
+ok('a disagreement is not sent', (sent.match(/sentAt/g) || []).length === 2, sent);
+agent.stop();
 
 // the source changes on disk
 fs.writeFileSync(src, String(original).replace('prevents shoot-through', 'avoids shoot-through'));

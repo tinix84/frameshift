@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from frameshift_annotator import host
+from frameshift_annotator import host, transcript
 from frameshift_annotator.bridge import Bridge
 from frameshift_annotator.passages import PassageError, Source
 from frameshift_annotator.store import Changed, Store, StoreError
@@ -236,8 +236,26 @@ def make_server(app: App, port: int, token: str, artifact: str) -> ThreadingHTTP
     return server
 
 
+def add(args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="frameshift-annotator add", description="Add a transcript to the library.")
+    parser.add_argument("file", type=Path, help="a .vtt, .srt, .txt or .md file")
+    parser.add_argument("--title", help="the name in the library; the file name if left out")
+    parser.add_argument("--library", type=Path, help="folder that contains raw/; the remembered one if left out")
+    args = parser.parse_args(args)
+    library = args.library or host.Settings().library
+    if not library:
+        sys.exit("Say where your notes are: frameshift-annotator add FILE --library PATH")
+    try:
+        print(f"Added {transcript.add(library.resolve(), args.file, args.title)}")
+    except (StoreError, OSError) as error:
+        sys.exit(str(error))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Comment on the Markdown sources of a library, in Open Artifacts.")
+    if sys.argv[1:2] == ["add"]:
+        return add(sys.argv[2:])
+    parser = argparse.ArgumentParser(description="Comment on the Markdown sources of a library, in Open Artifacts.",
+                                     epilog="frameshift-annotator add FILE puts a transcript into the library.")
     parser.add_argument("--library", type=Path, help="folder that contains raw/; remembered on this PC")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--no-browser", action="store_true")
@@ -267,7 +285,8 @@ def main() -> None:
         print(error, file=sys.stderr)
     threading.Thread(target=watch, args=(app.bridge, stop), daemon=True).start()
     page.connect(f"http://127.0.0.1:{server.server_address[1]}", token)
-    print(f"Library {app.library}\nOpen {page.url}\nPress Ctrl+C to stop.", flush=True)
+    print(f"Library {app.library}\nOpen {page.url}\nPress Ctrl+C to stop.\n\n"
+          f"To have Claude Code answer your highlights, paste this into it:\n  {host.ask(page.id)}", flush=True)
     if not args.no_browser:
         webbrowser.open(page.url)
     signal.signal(signal.SIGTERM, signal.default_int_handler)

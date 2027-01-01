@@ -72,7 +72,8 @@ const guard =
 
 function show(id) {
   for (const view of ['list', 'reader', 'off']) $(view).hidden = view !== id;
-  $('bubble').hidden = true;
+  $('bubble').hidden = $('line').hidden = true;
+  line = null;
 }
 function showOff(title) {
   $('off-title').textContent = title;
@@ -96,15 +97,20 @@ function newId() {
   return `a-${stamp}-${random}`;
 }
 
-async function comment(source, text, id = newId()) {
-  const mark = `${id}|${doc.hash.slice(7, 19)}|${source[0]}-${source[1]}|${doc.path}`;
+const about = (source, text, id = newId()) => ({
+  mark: `${id}|${doc.hash.slice(7, 19)}|${source[0]}-${source[1]}|${doc.path}`,
+  label: text.replace(/\s+/g, ' ').trim().slice(0, 200),
+  detail: doc.path,
+});
+
+async function comment(source, text, id) {
+  const { mark, ...words } = about(source, text, id);
   $('bubble').hidden = true;
   const at = pinAt(toRanges(...source, $('content')));
-  const about = { label: text.replace(/\s+/g, ' ').trim().slice(0, 200), detail: doc.path };
   composing = !commenting;
   // The first call only closes a card that is still open.
-  const { opened } = await anchors.compose(mark, at, about);
-  if (!opened && !(await anchors.compose(mark, at, about)).opened) say('Post or discard the comment you are writing first.');
+  const { opened } = await anchors.compose(mark, at, words);
+  if (!opened && !(await anchors.compose(mark, at, words)).opened) say('Post or discard the comment you are writing first.');
 }
 
 // ---- library
@@ -319,6 +325,30 @@ const start = async () => {
   await comment(m.source, m.text);
 };
 
+// The intents of ADR-0037, except crosslink. The comment is the request, so the annotation file shows what was asked.
+// The first three ask an agent; the last one is the person's own act and asks nothing.
+const INTENTS = [
+  ['Go deeper', 'Go deeper: what does this rest on, one level down?', true],
+  ['Ask for source', 'Ask for source: what supports this?', true],
+  ['Explain term', 'Explain term: what does this mean here?', true],
+  ['Disagree', 'I disagree with this.', false],
+];
+
+async function intend(text, asks) {
+  const m = mark();
+  if (!m) return;
+  getSelection().removeAllRanges();
+  $('bubble').hidden = true;
+  const { mark: anchor, label, detail } = about(m.source, m.text);
+  const at = pinAt(toRanges(...m.source, $('content')));
+  const sent = asks && (await comments.sendToAgent({ anchor, label, detail, text }));
+  const { threadId } = sent || (await comments.create({ anchor, label, text }));
+  const waits = asks && sent.status !== 'delivered';
+  await refresh();
+  anchors.open(threadId, at);
+  if (waits) say('Saved. Claude is not waiting for highlights now, and gets this one when it next checks the page.');
+}
+
 function offer() {
   const range = selected();
   if (!range) return;
@@ -335,11 +365,29 @@ function offer() {
       await call('/api/create', { path: doc.path, hash: doc.hash, start: m.source[0], end: m.source[1] });
       await openDoc(doc.path);
     }),
+    ...INTENTS.map(([label, text, asks]) => action(label, () => intend(text, asks))),
   );
 }
 
+// ---- a whole line with one click
+let line = null;
+$('content').addEventListener('mousemove', (e) => {
+  const block = e.target.closest?.('p, li, h1, h2, h3, h4, h5, h6');
+  if (!block || block === line || e.buttons) return;
+  line = block;
+  const box = $('line').style;
+  box.left = Math.max(0, $('content').getBoundingClientRect().left - 32) + scrollX + 'px';
+  box.top = block.getBoundingClientRect().top + scrollY + 2 + 'px';
+  $('line').hidden = false;
+});
+$('line').onmousedown = (e) => e.preventDefault();
+$('line').onclick = () => {
+  if (line?.isConnected) getSelection().selectAllChildren(line);
+  offer();
+};
+
 document.addEventListener('mouseup', (e) => {
-  if (!e.target.closest?.('#bubble')) setTimeout(offer);
+  if (!e.target.closest?.('#bubble, #line')) setTimeout(offer);
 });
 document.addEventListener('keyup', (e) => {
   if (e.shiftKey || e.key === 'Shift') offer();

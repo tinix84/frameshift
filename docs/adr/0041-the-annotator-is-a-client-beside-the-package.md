@@ -1,6 +1,6 @@
 # ADR-0041: The annotator is a client beside the package, with its page inside Open Artifacts; an annotation is not a session highlight
 
-- Status: proposed
+- Status: proposed; superseded in part by ADR-0042 (an annotation can carry an intent and ask an agent)
 - Date: 2026-12-24
 - Deciders: repository owner, on review of the pull request that adds the client
 - Supersedes: none; extends ADR-0040, whose list of first clients it adds to, and leaves ADR-0015 and ADR-0037 unchanged
