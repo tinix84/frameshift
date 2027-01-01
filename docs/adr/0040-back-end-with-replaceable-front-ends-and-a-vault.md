@@ -1,6 +1,6 @@
 # ADR-0040: FrameShift is a back end with replaceable front ends; a front end reads the vault and writes through commands; the vault is Markdown and JSON Canvas under git
 
-- Status: accepted
+- Status: accepted; superseded in part by ADR-0042 (the annotator replaces the Obsidian plugin as the first highlight client)
 - Date: 2026-11-11
 - Deciders: repository owner, through the design grilling of 2026-11-11 on the source-page vision, recorded in [#302](https://github.com/tinix84/frameshift/issues/302)
 - Supersedes: none; builds on ADR-0003, ADR-0004, ADR-0013, ADR-0022, ADR-0031, ADR-0034 and ADR-0037

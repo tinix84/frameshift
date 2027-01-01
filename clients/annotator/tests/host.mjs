@@ -24,6 +24,7 @@ export async function startPC(library, home) {
   process.on('exit', stopHost); // also after a failed test
   const pc = {
     url: '',
+    env,
     async start() {
       server = spawn(
         process.env.PYTHON || 'python',
@@ -55,6 +56,38 @@ export async function startPC(library, home) {
   };
   await pc.start();
   return pc;
+}
+
+/** An agent app on this PC: a client of Open Artifacts' MCP server, as Claude Code is. */
+export function startAgent(pc) {
+  const server = spawn(program, ['mcp', '--harness', 'claude-code'], {
+    env: { ...pc.env, CLAUDE_CODE_SESSION_ID: 'test-session' }, // Claude Code's own variable
+    shell: win,
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const waiting = new Map();
+  let id = 0,
+    rest = '';
+  server.stdout.on('data', (data) => {
+    const lines = (rest + data).split('\n');
+    rest = lines.pop();
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line);
+      waiting.get(message.id)?.(message);
+      waiting.delete(message.id);
+    }
+  });
+  const ask = (method, params) =>
+    new Promise((resolve) => {
+      waiting.set(++id, resolve);
+      server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  return {
+    start: () => ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }),
+    list: () => ask('tools/list', {}),
+    call: async (name, args) => (await ask('tools/call', { name, arguments: args })).result,
+    stop: () => server.stdin.end(),
+  };
 }
 
 /** Open Artifacts' own frame, which draws the pins and comment cards. */

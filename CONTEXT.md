@@ -195,7 +195,8 @@ own.
 
 **Annotation** — the person's mark and comment on a file in their own
 library, kept there as a Markdown file by the annotator client (ADR-0041).
-Not a session object, and not a highlight until a command records one.
+It can carry a highlight intent and an agent's answer (ADR-0042). Not a
+session object, and not a highlight until a command records one.
 
 **Approval console** — the manual GUI page, kept for gates and
 confirmations.

@@ -271,8 +271,10 @@ export async function render(src, container) {
   build(html, container, base, src, null);
 }
 
+// Answers are shown between the lines of the source, and are not part of it.
+const source = (node) => (node.nodeType === 3 ? NodeFilter.FILTER_ACCEPT : node.classList.contains('answers') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP);
 const textNodes = (root) => {
-  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT),
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, source),
     out = [];
   for (let n = w.nextNode(); n; n = w.nextNode()) out.push(n);
   return out;

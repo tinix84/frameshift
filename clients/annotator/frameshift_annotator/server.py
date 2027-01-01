@@ -16,10 +16,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from frameshift_annotator import host
+from frameshift_annotator import host, transcript
 from frameshift_annotator.bridge import Bridge
 from frameshift_annotator.passages import PassageError, Source
-from frameshift_annotator.store import Changed, Store, StoreError
+from frameshift_annotator.store import Changed, Store, StoreError, links
 
 # Written out, because Python's own table can be changed by the Windows registry.
 IMAGES = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
@@ -95,7 +95,15 @@ class App:
     def document(self, path: str) -> dict:
         source = self.source(path)
         out = []
-        for id_, versions in self.store.load()[0].items():
+        notes = self.store.load()[0]
+        named = {id_: links(versions[0]) for id_, versions in notes.items()}
+
+        def other(id_: str, back: bool) -> dict:
+            found = notes.get(id_)
+            return {"id": id_, "back": back, "path": found and found[0]["source"],
+                    "quote": found and found[0]["passages"][0]["quote"]}
+
+        for id_, versions in notes.items():
             note = versions[0]  # several versions are joined at the next sync
             if note["source"] != path:
                 continue
@@ -105,7 +113,8 @@ class App:
                 if "start" in place:
                     place["start"], place["end"] = source.to_utf16(place["start"]), source.to_utf16(place["end"])
                 places.append({**place, "quote": passage["quote"], "evidence": passage["evidence"]})
-            out.append({k: note[k] for k in ("id", "rev", "comment", "status")} | {"places": places})
+            joined = [other(i, False) for i in named[id_]] + [other(i, True) for i in named if id_ in named[i]]
+            out.append({k: note[k] for k in ("id", "rev", "comment", "status", "replies")} | {"places": places, "links": joined})
         return {"path": path, "text": source.text, "hash": source.hash, "annotations": out, "problems": self.problems()}
 
     def create(self, q: dict) -> dict:
@@ -236,8 +245,26 @@ def make_server(app: App, port: int, token: str, artifact: str) -> ThreadingHTTP
     return server
 
 
+def add(args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="frameshift-annotator add", description="Add a transcript to the library.")
+    parser.add_argument("file", type=Path, help="a .vtt, .srt, .txt or .md file")
+    parser.add_argument("--title", help="the name in the library; the file name if left out")
+    parser.add_argument("--library", type=Path, help="folder that contains raw/; the remembered one if left out")
+    args = parser.parse_args(args)
+    library = args.library or host.Settings().library
+    if not library:
+        sys.exit("Say where your notes are: frameshift-annotator add FILE --library PATH")
+    try:
+        print(f"Added {transcript.add(library.resolve(), args.file, args.title)}")
+    except (StoreError, OSError) as error:
+        sys.exit(str(error))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Comment on the Markdown sources of a library, in Open Artifacts.")
+    if sys.argv[1:2] == ["add"]:
+        return add(sys.argv[2:])
+    parser = argparse.ArgumentParser(description="Comment on the Markdown sources of a library, in Open Artifacts.",
+                                     epilog="frameshift-annotator add FILE puts a transcript into the library.")
     parser.add_argument("--library", type=Path, help="folder that contains raw/; remembered on this PC")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--no-browser", action="store_true")
@@ -267,7 +294,8 @@ def main() -> None:
         print(error, file=sys.stderr)
     threading.Thread(target=watch, args=(app.bridge, stop), daemon=True).start()
     page.connect(f"http://127.0.0.1:{server.server_address[1]}", token)
-    print(f"Library {app.library}\nOpen {page.url}\nPress Ctrl+C to stop.", flush=True)
+    print(f"Library {app.library}\nOpen {page.url}\nPress Ctrl+C to stop.\n\n"
+          f"To have Claude Code answer your highlights, paste this into it:\n  {host.ask(page.id)}", flush=True)
     if not args.no_browser:
         webbrowser.open(page.url)
     signal.signal(signal.SIGTERM, signal.default_int_handler)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "frameshift-annotator"
-version = "0.1.0"
+version = "0.3.0"
 description = "Highlight and comment on the Markdown sources in your own library, inside Open Artifacts"
 requires-python = ">=3.11"
 license = "Apache-2.0"

@@ -1,4 +1,5 @@
 // The page inside Open Artifacts. Open Artifacts draws the comments; this draws the sources and the marked text.
+import { arrange, flat, sameText } from './answers.js';
 import { render, toRanges, toSource, useAssets } from './render.js';
 
 const $ = (id) => document.getElementById(id);
@@ -72,7 +73,8 @@ const guard =
 
 function show(id) {
   for (const view of ['list', 'reader', 'off']) $(view).hidden = view !== id;
-  $('bubble').hidden = true;
+  $('bubble').hidden = $('line').hidden = true;
+  line = null;
 }
 function showOff(title) {
   $('off-title').textContent = title;
@@ -96,15 +98,20 @@ function newId() {
   return `a-${stamp}-${random}`;
 }
 
-async function comment(source, text, id = newId()) {
-  const mark = `${id}|${doc.hash.slice(7, 19)}|${source[0]}-${source[1]}|${doc.path}`;
+const about = (source, text, id = newId()) => ({
+  mark: `${id}|${doc.hash.slice(7, 19)}|${source[0]}-${source[1]}|${doc.path}`,
+  label: text.replace(/\s+/g, ' ').trim().slice(0, 200),
+  detail: doc.path,
+});
+
+async function comment(source, text, id) {
+  const { mark, ...words } = about(source, text, id);
   $('bubble').hidden = true;
   const at = pinAt(toRanges(...source, $('content')));
-  const about = { label: text.replace(/\s+/g, ' ').trim().slice(0, 200), detail: doc.path };
   composing = !commenting;
   // The first call only closes a card that is still open.
-  const { opened } = await anchors.compose(mark, at, about);
-  if (!opened && !(await anchors.compose(mark, at, about)).opened) say('Post or discard the comment you are writing first.');
+  const { opened } = await anchors.compose(mark, at, words);
+  if (!opened && !(await anchors.compose(mark, at, words)).opened) say('Post or discard the comment you are writing first.');
 }
 
 // ---- library
@@ -172,6 +179,7 @@ async function openDoc(path, id) {
   if (!same) {
     assets.forEach(URL.revokeObjectURL);
     assets = [];
+    drawn = '';
     await render(doc.text, $('content'));
     drawHead();
   }
@@ -180,6 +188,7 @@ async function openDoc(path, id) {
   if (!same && !id) scrollTo(0, 0);
   paint();
   drawChecks();
+  await drawAnswers();
   if (id) reveal(id);
 }
 
@@ -293,14 +302,15 @@ function selected() {
   const s = getSelection();
   if (!doc || $('reader').hidden || !s.rangeCount || s.isCollapsed) return null;
   const range = s.getRangeAt(0);
-  return $('content').contains(range.commonAncestorContainer) && range.toString().trim() ? range : null;
+  const at = range.commonAncestorContainer;
+  return $('content').contains(at) && !(at.closest ? at : at.parentElement).closest('.answers') && range.toString().trim() ? range : null;
 }
 
 function mark() {
   const range = selected();
   const source = range && toSource(range, $('content'));
   if (range && !source) say('This selection cannot be traced to the source. Start and end it on normal text, not on a footnote number.');
-  return source && { source, text: range.toString() };
+  return source && { source, text: toRanges(...source, $('content')).map(String).join(' ') };
 }
 
 function bubble(rect, ...buttons) {
@@ -319,11 +329,164 @@ const start = async () => {
   await comment(m.source, m.text);
 };
 
+// The intents of ADR-0037, except crosslink. The comment is the request, so the annotation file shows what was asked.
+// The first three ask an agent; the last one is the person's own act and asks nothing.
+const INTENTS = [
+  ['Go deeper', 'Go deeper: what does this rest on, one level down?', true],
+  ['Ask for source', 'Ask for source: what supports this?', true],
+  ['Explain term', 'Explain term: what does this mean here?', true],
+  ['Disagree', 'I disagree with this.', false],
+];
+
+const NOT_WAITING = 'Saved. Claude is not waiting for highlights now, and gets this one when it next checks the page.';
+
+async function intend(text, asks) {
+  const m = mark();
+  if (!m) return;
+  getSelection().removeAllRanges();
+  $('bubble').hidden = true;
+  const { mark: anchor, label, detail } = about(m.source, m.text);
+  const at = pinAt(toRanges(...m.source, $('content')));
+  const sent = asks && (await comments.sendToAgent({ anchor, label, detail, text }));
+  const { threadId } = sent || (await comments.create({ anchor, label, text }));
+  const waits = asks && sent.status !== 'delivered';
+  await refresh();
+  if (!asks) anchors.open(threadId, at);
+  if (waits) say(NOT_WAITING);
+}
+
+// ---- answers under the line
+const NAMES = new Map(INTENTS.map(([label, text]) => [text, label]));
+const closed = new Set(); // what the person folded away
+let drawn = '';
+
+async function drawAnswers() {
+  const shown = doc.annotations.filter((a) => a.status !== 'resolved' && ranges.get(a.id)?.length);
+  const now = JSON.stringify([doc.path, doc.hash, shown.map((a) => [a.id, a.comment, a.replies, a.links])]);
+  if (now === drawn) return;
+  drawn = now;
+  const blocks = [];
+  for (const a of shown) {
+    const { asks, loose } = arrange(a);
+    const box = make('div', 'answers');
+    const left = new Set(asks);
+    for (const ask of asks.filter((x) => !x.about)) await drawAsk(a, ask, box, left);
+    for (const text of loose) await drawAnswer(a, text, box, left);
+    for (const ask of [...left]) await drawAsk(a, ask, box, left); // the point it is about is gone
+    for (const link of a.links) box.append(drawLink(link));
+    if (box.childNodes.length) blocks.push([a, box]);
+  }
+  if (now !== drawn) return; // a newer drawing started
+  for (const old of document.querySelectorAll('#content .answers')) if (!old.parentElement.closest('.answers')) old.remove();
+  const last = new Map();
+  for (const [a, box] of blocks) {
+    const block = ranges.get(a.id).at(-1).endContainer.parentElement.closest('li, table, pre, p, h1, h2, h3, h4, h5, h6');
+    if (!block) continue;
+    if (last.has(block)) last.get(block).after(box);
+    else if (block.tagName === 'LI') block.append(box);
+    else block.after(box);
+    last.set(block, box);
+  }
+  paint();
+}
+
+async function drawAsk(a, ask, into, left) {
+  if (!left.delete(ask)) return;
+  const label = NAMES.get(ask.intent) || ask.intent;
+  const fold = make('details', 'ask');
+  const key = a.id + ask.key;
+  fold.open = !closed.has(key);
+  fold.ontoggle = () => (fold.open ? closed.delete(key) : closed.add(key));
+  fold.append(make('summary', '', ask.asks ? label : 'You disagree'));
+  for (const text of ask.answers) await drawAnswer(a, text, fold, left);
+  if (ask.asks && !ask.answers.length) fold.append(make('p', 'quiet', 'Waiting for Claude.'));
+  into.append(fold);
+}
+
+async function drawAnswer(a, text, into, left) {
+  const box = make('div', 'answer');
+  await render(text, box);
+  into.append(box);
+  const points = [...box.querySelectorAll('li, p')].filter((e) => !(e.tagName === 'P' && e.closest('li')));
+  for (const point of points) {
+    const words = flat([...point.childNodes].filter((n) => !/^(UL|OL)$/.test(n.nodeName)).map((n) => n.textContent).join(''));
+    if (!words) continue;
+    const add = action('+', () => {
+      const ask = ([label, intent, asks]) => action(label, () => askPoint(a, intent, asks, words));
+      bubble(add.getBoundingClientRect(), ...INTENTS.map(ask));
+    });
+    add.className = 'point';
+    add.title = 'Expand this point';
+    add.setAttribute('aria-label', 'Expand this point');
+    const inner = make('div', 'answers');
+    for (const ask of [...left]) if (sameText(ask.about, words)) await drawAsk(a, ask, inner, left);
+    point.prepend(add);
+    if (inner.childNodes.length) point.tagName === 'LI' ? point.append(inner) : point.after(inner);
+  }
+}
+
+// The point is quoted in the reply, so the file alone says what each answer belongs to.
+async function askPoint(a, intent, asks, words) {
+  $('bubble').hidden = true;
+  const threadId = threadOf(a.id)?.id;
+  if (!threadId) return say('This comment is not loaded yet. Try again in a moment.');
+  const text = `${intent}\n\n> ${words}`;
+  const sent = asks && (await comments.sendToAgent({ threadId, text, operation: crypto.randomUUID() }));
+  if (!asks) await comments.reply(threadId, text);
+  await refresh();
+  if (asks && sent.status !== 'delivered') say(NOT_WAITING);
+}
+
+// ---- links between two highlights
+let linking = null; // the first highlight, while the person looks for the second
+
+function startLink(from) {
+  linking = { ...from, path: doc.path };
+  getSelection().removeAllRanges();
+  $('bubble').hidden = true;
+  $('linking-text').textContent = `Link “${from.label.slice(0, 80)}” to: select a passage or click a highlight, here or in another file.`;
+  $('linking').hidden = false;
+}
+function stopLink() {
+  linking = null;
+  $('linking').hidden = true;
+}
+
+async function linkHere() {
+  const m = mark();
+  if (!m) return;
+  getSelection().removeAllRanges();
+  const { id } = await call('/api/create', { path: doc.path, hash: doc.hash, start: m.source[0], end: m.source[1] });
+  await linkTo(id, m.text);
+}
+
+async function linkTo(id, words) {
+  const from = linking;
+  $('bubble').hidden = true;
+  if (place({ anchor: from.mark }).id === id) return say('This is the highlight that you are linking from. Pick another one.');
+  const text = `Link: [[${id}|${flat(words.replace(/[[\]|]/g, ' ')).slice(0, 120)}]]`;
+  await comments.create({ anchor: from.mark, label: from.label, text });
+  stopLink();
+  await refresh();
+  say('Linked.');
+}
+
+function drawLink(link) {
+  const row = make('p', 'joined', link.back ? 'Linked from ' : 'Linked to ');
+  if (!link.path) row.append('a highlight that was deleted');
+  else {
+    row.append(action(flat(link.quote).slice(0, 120), () => openDoc(link.path, link.id)));
+    if (link.path !== doc.path) row.append(' in ' + name(link.path));
+  }
+  return row;
+}
+
 function offer() {
   const range = selected();
   if (!range) return;
   if (commenting) return void guard(start)();
   const rects = range.getClientRects();
+  if (linking) return bubble(rects[0], action('Link here', linkHere));
   bubble(
     rects[0],
     action('Comment', start),
@@ -335,11 +498,33 @@ function offer() {
       await call('/api/create', { path: doc.path, hash: doc.hash, start: m.source[0], end: m.source[1] });
       await openDoc(doc.path);
     }),
+    ...INTENTS.map(([label, text, asks]) => action(label, () => intend(text, asks))),
+    action('Link', () => {
+      const m = mark();
+      if (m) startLink(about(m.source, m.text));
+    }),
   );
 }
 
+// ---- a whole line with one click
+let line = null;
+$('content').addEventListener('mousemove', (e) => {
+  const block = e.target.closest?.('p, li, h1, h2, h3, h4, h5, h6');
+  if (!block || e.target.closest('.answers') || block === line || e.buttons) return;
+  line = block;
+  const box = $('line').style;
+  box.left = Math.max(0, $('content').getBoundingClientRect().left - 32) + scrollX + 'px';
+  box.top = block.getBoundingClientRect().top + scrollY + 2 + 'px';
+  $('line').hidden = false;
+});
+$('line').onmousedown = (e) => e.preventDefault();
+$('line').onclick = () => {
+  if (line?.isConnected) getSelection().selectAllChildren(line);
+  offer();
+};
+
 document.addEventListener('mouseup', (e) => {
-  if (!e.target.closest?.('#bubble')) setTimeout(offer);
+  if (!e.target.closest?.('#bubble, #line')) setTimeout(offer);
 });
 document.addEventListener('keyup', (e) => {
   if (e.shiftKey || e.key === 'Shift') offer();
@@ -355,17 +540,19 @@ $('bubble').onmousedown = (e) => e.preventDefault(); // keep the selection
 $('content').addEventListener('click', (e) => {
   const href = e.target.closest('[data-href]')?.dataset.href;
   if (href && (e.ctrlKey || e.metaKey)) return void open(href, '_blank', 'noopener,noreferrer');
-  if (selected()) return;
+  if (selected() || e.target.closest('.answers')) return;
   for (const [id, list] of ranges) {
     const boxes = list.flatMap((r) => [...r.getClientRects()]);
     if (!boxes.some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)) continue;
     const thread = threadOf(id),
       a = doc.annotations.find((x) => x.id === id);
+    if (linking && a) return void guard(linkTo)(id, a.places[0].quote);
     if (thread) return void anchors.open(thread.id, pinAt(list));
     if (a)
       return bubble(
         boxes[0],
         action('Comment', () => comment([a.places[0].start, a.places.at(-1).end], a.places[0].quote, a.id)),
+        action('Link', () => startLink(about([a.places[0].start, a.places.at(-1).end], a.places[0].quote, a.id))),
         action('Remove highlight', () => removeMark(a)),
       );
   }
@@ -459,6 +646,7 @@ anchors = await comments.customAnchors({
   }),
 });
 $('search').oninput = $('only').onchange = drawList;
+$('linking-stop').onclick = stopLink;
 $('back').onclick = guard(openList);
 $('retry').onclick = guard(connect);
 // pick up a restarted annotator, or files that arrived from another PC
